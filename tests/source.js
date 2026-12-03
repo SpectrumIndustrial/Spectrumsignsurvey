@@ -134,5 +134,82 @@ const varsMissing = [...varsUsed].filter(v => !varsSet.has(v));
 ck(varsMissing.length === 0, 'every CSS variable used is defined somewhere'
    + (varsMissing.length ? ` — ${varsMissing.join(', ')}` : ` (${varsUsed.size} in use)`));
 
+/* ---- the re-sellers' cross-references ----
+   These are the one piece of data in the app that can be wrong without
+   anything looking wrong: a code that is merely plausible orders the wrong
+   goods, and nobody finds out until a box arrives. So the shape of it is
+   checked here rather than trusted.
+
+   Every key must be a part number that is actually in our catalogue — a key
+   that is not is a row matched against nothing. Every value must be a real
+   code, or the honest "several (N) - check" where the re-seller's own file
+   gives more than two.
+
+   The last check is the awkward one. A handful of catalogue lines are the
+   custom-sign line for a material and are named after it, so "SAV" is both a
+   material code and a real thing you can order. That makes them the place a
+   re-seller's file is most likely to put a material code where a part number
+   belongs, and the two cases look identical from here — only the re-seller's
+   own description tells them apart, and that is not in this page.
+
+   So they are pinned instead. Arco's file names five of them and describes
+   the custom-sign line each time, so those are real. Cromwell's names one,
+   SAV, and describes date labels, which is a different product, so that row
+   was thrown away. If this list ever changes, someone has to go and read the
+   new row's description before it ships. */
+const MATERIAL_SHAPED = {
+  Arco: ['ACM', 'ACML', 'ACMLC', 'PP', 'SAV', 'SAVL'],
+  Cromwell: [],
+  Lyreco: []
+};
+const dataBlob = src.match(/<script id="data"[^>]*>([\s\S]*?)<\/script>/);
+const rsBlob = src.match(/<script id="rsdata" type="application\/json">([\s\S]*?)<\/script>/);
+ck(!!dataBlob && !!rsBlob, 'the catalogue and the cross-reference are both in the page');
+if (dataBlob && rsBlob) {
+  const CAT = JSON.parse(dataBlob[1]);
+  const partNos = new Set(CAT.p.map(r => r[0]));
+  const notPartNos = new Set([].concat(CAT.m, CAT.s).filter(x => typeof x === 'string').map(x => x.toUpperCase()));
+  let RS;
+  try { RS = JSON.parse(rsBlob[1]); } catch (e) { RS = null; }
+  ck(!!RS, 'the cross-reference parses as JSON');
+  if (RS) {
+    const named = [...src.matchAll(/var RESELLERS = \[([^\]]*)\]/g)]
+      .flatMap(m => [...m[1].matchAll(/"([^"]+)"/g)].map(x => x[1]));
+    const unlisted = Object.keys(RS).filter(k => named.indexOf(k) < 0);
+    ck(unlisted.length === 0, 'every re-seller with codes is one the picker offers'
+       + (unlisted.length ? ' — ' + unlisted.join(', ') : ` (${named.join(', ')})`));
+
+    Object.keys(RS).forEach(who => {
+      const map = RS[who];
+      const keys = Object.keys(map);
+      const unknown = keys.filter(k => !partNos.has(k));
+      ck(unknown.length === 0, `${who}: every part number cross-referenced is one we sell`
+         + (unknown.length ? ` — ${unknown.slice(0, 5).join(', ')}` : ` (${keys.length} of ${partNos.size})`));
+
+      const empty = keys.filter(k => !map[k] || !String(map[k]).trim());
+      ck(empty.length === 0, `${who}: no part number is left pointing at nothing`
+         + (empty.length ? ` — ${empty.slice(0, 5).join(', ')}` : ''));
+
+      /* a code is either one code, two separated by " / ", or the flag */
+      const malformed = keys.filter(k => {
+        const v = String(map[k]);
+        if (/^several \(\d+\) - check$/.test(v)) return false;
+        return v.split(' / ').some(part => !/^[A-Za-z0-9][A-Za-z0-9.\-_/]*$/.test(part.trim()));
+      });
+      ck(malformed.length === 0, `${who}: every code is a code, not a sentence`
+         + (malformed.length ? ` — ${malformed.slice(0, 4).map(k => k + '=' + map[k]).join(', ')}` : ''));
+
+      const asMaterial = keys.filter(k => notPartNos.has(k.toUpperCase())).sort();
+      const allowed = (MATERIAL_SHAPED[who] || []).slice().sort();
+      ck(asMaterial.join(',') === allowed.join(','),
+         `${who}: the part numbers that are also material codes are the ones checked by hand`
+         + (asMaterial.join(',') === allowed.join(',')
+            ? (allowed.length ? ` (${allowed.join(', ')})` : ' (none)')
+            : ` — expected ${allowed.join(', ') || 'none'}, found ${asMaterial.join(', ') || 'none'}`
+              + '. Read that row\'s description in the re-seller\'s own file before shipping it.'));
+    });
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
